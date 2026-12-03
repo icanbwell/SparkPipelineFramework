@@ -72,7 +72,7 @@ setup(
         "usaddress>=0.5.10",
         "usaddress-scourgify>=0.6.0",
         "aiohttp>=3.14.4,<4",
-        "pydantic>=2.8.2",
+        "pydantic>=2.14.2",
         "motor[snappy,zstd]>=3.5.1",
         "dataclasses-json>=0.6.7",
         "helixtelemetry>=1.0.3",
