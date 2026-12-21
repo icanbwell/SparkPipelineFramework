@@ -7,10 +7,12 @@ from urllib import request as url_request
 from zipfile import ZipFile, is_zipfile
 
 import boto3
-import requests
 
 from spark_pipeline_framework.utilities.url_validator.outbound_url_validator import (
     validate_outbound_url,
+)
+from spark_pipeline_framework.utilities.url_validator.validated_get import (
+    get_with_validated_redirects,
 )
 
 
@@ -94,6 +96,7 @@ class FileDownloader:
         return None
 
     def download_files_locally(self, filename: str) -> str:
+        validate_outbound_url(self.url, parameter_name="url")
         local_file_protocol_length: int = len("file://")
         download_to_path = self.download_to_path[local_file_protocol_length:]
         prefix = (filename or download_to_path or "") + ".."
@@ -129,8 +132,9 @@ class FileDownloader:
     def download_files_to_s3(
         self, filename: str, bucket: str, download_path: str
     ) -> str:
-        validate_outbound_url(self.url, parameter_name="url")
-        file_request = requests.get(self.url, stream=True)
+        file_request = get_with_validated_redirects(
+            self.url, parameter_name="url", stream=True
+        )
         s3_resource = boto3.resource("s3")
 
         bucket = s3_resource.Bucket(bucket)

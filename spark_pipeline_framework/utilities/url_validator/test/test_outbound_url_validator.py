@@ -34,6 +34,7 @@ def test_blocks_link_local_and_metadata_addresses(url: str) -> None:
         "example.com/no-scheme",
         "http:///no-host",
         "http://example.com:notaport/",
+        f"http://{'a' * 70}.example.com/",
     ],
 )
 def test_rejects_non_http_or_malformed_urls(url: str) -> None:

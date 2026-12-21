@@ -67,6 +67,9 @@ def validate_outbound_url(url: str, *, parameter_name: str = "url") -> None:
         resolved = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror:
         return
+    except UnicodeError:
+        # e.g. a hostname label over 63 characters cannot be IDNA-encoded
+        raise UnsafeUrlError(parameter_name, "has an invalid host name") from None
 
     for _family, _type, _proto, _canonname, sockaddr in resolved:
         address = ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0])
