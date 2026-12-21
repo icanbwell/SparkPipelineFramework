@@ -989,11 +989,11 @@
         },
         "helix.fhir.client.sdk": {
             "hashes": [
-                "sha256:d924c15083de8f07826b5466b36f9a252600878a6f0639dab757ba5612f6c0d6",
-                "sha256:fec44ec3a806b433e369095e5cc40525f87e376992035ffb06baf53d105e1711"
+                "sha256:a45a2069a688c70ee9e7970ca7c2dd9dccebbc1197b500f216127fa7ad56c5b6",
+                "sha256:5cba645ce9135637b2a618e0d00e938997ab70dcaa537d16bffe4a9eb0042138"
             ],
             "markers": "python_version >= '3.12'",
-            "version": "==5.0.14"
+            "version": "==5.0.29"
         },
         "helixtelemetry": {
             "hashes": [

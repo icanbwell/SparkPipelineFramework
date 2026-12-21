@@ -1121,7 +1121,7 @@ class FhirReceiverHelpers:
                                     # same cursor as an earlier page: the server returns that page again,
                                     # so stop here instead of looping (this page's rows were already returned)
                                     has_next_page = False
-                                    resources1 = []
+                                    resources1 = FhirResourceList()
                                 seen_id_above_cursors.add(id_of_last_resource)
                                 if not additional_parameters:
                                     additional_parameters = []
