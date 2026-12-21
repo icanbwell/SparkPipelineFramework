@@ -19,9 +19,9 @@ from spark_pipeline_framework.utilities.url_validator.outbound_url_validator imp
 _METADATA_URL = "http://169.254.169.254/latest/meta-data/"
 
 
-def _token_helper_get_auth_token() -> None:
-    TokenHelper.get_auth_token(
-        token_url=_METADATA_URL, client_id="id", client_secret="secret"
+def _token_helper_get_oauth_token() -> None:
+    TokenHelper.get_oauth_token(
+        token_url=_METADATA_URL, client_id="id", client_secret="secret", scope=None
     )
 
 
@@ -40,7 +40,7 @@ def _file_downloader_locally() -> None:
 @pytest.mark.parametrize(
     "call_site",
     [
-        _token_helper_get_auth_token,
+        _token_helper_get_oauth_token,
         _file_downloader_to_s3,
         _file_downloader_locally,
     ],
