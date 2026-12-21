@@ -9,6 +9,7 @@ from typing import (
     Iterable,
     List,
     Optional,
+    Set,
     Union,
     cast,
     NamedTuple,
@@ -972,6 +973,8 @@ class FhirReceiverHelpers:
         refresh_token_function: Optional[RefreshTokenFunction],
     ) -> GetBatchResult:
         resources: List[str] = []
+        # id:above cursors already sent in this walk; the server returns the same page for the same cursor
+        seen_id_above_cursors: Set[str] = set()
         errors: List[str] = []
         if not page_size:
             page_size = limit
@@ -1114,6 +1117,12 @@ class FhirReceiverHelpers:
                             elif "id" in last_json_resource:
                                 # use id:above to optimize the next query
                                 id_of_last_resource = last_json_resource["id"]
+                                if id_of_last_resource in seen_id_above_cursors:
+                                    # same cursor as an earlier page: the server returns that page again,
+                                    # so stop here instead of looping (this page's rows were already returned)
+                                    has_next_page = False
+                                    resources1 = []
+                                seen_id_above_cursors.add(id_of_last_resource)
                                 if not additional_parameters:
                                     additional_parameters = []
                                 # remove any entry for id:above

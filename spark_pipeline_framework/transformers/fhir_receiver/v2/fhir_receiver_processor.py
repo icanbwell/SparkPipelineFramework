@@ -3,7 +3,7 @@ import json
 from datetime import datetime
 from json import JSONDecodeError
 from logging import Logger
-from typing import Any, Dict, List, Optional, Union, cast
+from typing import Any, Dict, List, Optional, Set, Union, cast
 from typing import (
     Iterable,
     AsyncGenerator,
@@ -547,6 +547,10 @@ class FhirReceiverProcessor:
         server_page_number: int = 0
         has_next_page: bool = True
         loop_number: int = 0
+        # True once the server has sent a next link during this walk
+        seen_next_link_in_walk: bool = False
+        # id:above cursors already used by the fallback, to stop a cycle
+        seen_id_above_cursors: Set[str] = set()
         logger: Logger = get_logger(
             __name__,
             level=(
@@ -610,6 +614,7 @@ class FhirReceiverProcessor:
                         if len(json_resources) > 0:  # received any resources back
                             last_json_resource = json_resources[-1]
                             if result.next_url:
+                                seen_next_link_in_walk = True
                                 # if server has sent back a next url then use that
                                 next_url: Optional[str] = result.next_url
                                 next_uri: furl = furl(next_url)
@@ -626,11 +631,29 @@ class FhirReceiverProcessor:
                                     )
                                 )
                             elif (
+                                seen_next_link_in_walk
+                                and page_size
+                                and len(json_resources) < page_size
+                            ):
+                                # The SDK already followed every next link in this walk, and this final
+                                # short page has none, so the server has no more rows. Restarting with
+                                # id:above here cycles on the new server shape, so stop instead.
+                                has_next_page = False
+                            elif (
                                 "id" in last_json_resource
                                 and parameters.use_id_above_for_paging
                             ):
                                 # use id:above to optimize the next query
                                 id_of_last_resource = last_json_resource["id"]
+                                if id_of_last_resource in seen_id_above_cursors:
+                                    # no progress since the last fallback cursor: stop rather than loop
+                                    logger.warning(
+                                        f"id:above cursor {id_of_last_resource} was already used; stopping paging"
+                                    )
+                                    has_next_page = False
+                                    # this page only repeats rows already returned, so do not append it
+                                    result_response = []
+                                seen_id_above_cursors.add(id_of_last_resource)
                                 if not additional_parameters:
                                     additional_parameters = []
                                 # remove any entry for id:above
