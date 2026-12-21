@@ -34,9 +34,10 @@ class UnsafeUrlError(ValueError):
 
 
 def _is_blocked(address: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> bool:
+    effective: Union[ipaddress.IPv4Address, ipaddress.IPv6Address] = address
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-        address = address.ipv4_mapped
-    return any(address in network for network in _BLOCKED_NETWORKS)
+        effective = address.ipv4_mapped
+    return any(effective in network for network in _BLOCKED_NETWORKS)
 
 
 def validate_outbound_url(url: str, *, parameter_name: str = "url") -> None:
