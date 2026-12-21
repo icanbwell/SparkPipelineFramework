@@ -15,6 +15,9 @@ from spark_pipeline_framework.progress_logger.progress_logger import ProgressLog
 from spark_pipeline_framework.transformers.framework_transformer.v1.framework_transformer import (
     FrameworkTransformer,
 )
+from spark_pipeline_framework.utilities.url_validator.outbound_url_validator import (
+    validate_outbound_url,
+)
 
 
 class HttpDataReceiver(FrameworkTransformer):
@@ -63,6 +66,7 @@ class HttpDataReceiver(FrameworkTransformer):
         with ProgressLogMetric(
             name=f"{name}_http_data_receiver", progress_logger=progress_logger
         ):
+            validate_outbound_url(url, parameter_name="url")
             response: Response = requests.get(
                 url, headers={"User-Agent": "helix/1.0.0"}
             )

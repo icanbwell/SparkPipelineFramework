@@ -9,6 +9,10 @@ from zipfile import ZipFile, is_zipfile
 import boto3
 import requests
 
+from spark_pipeline_framework.utilities.url_validator.outbound_url_validator import (
+    validate_outbound_url,
+)
+
 
 class ThrowOnErrorOpener(url_request.FancyURLopener):
     def http_error_default(
@@ -125,6 +129,7 @@ class FileDownloader:
     def download_files_to_s3(
         self, filename: str, bucket: str, download_path: str
     ) -> str:
+        validate_outbound_url(self.url, parameter_name="url")
         file_request = requests.get(self.url, stream=True)
         s3_resource = boto3.resource("s3")
 
