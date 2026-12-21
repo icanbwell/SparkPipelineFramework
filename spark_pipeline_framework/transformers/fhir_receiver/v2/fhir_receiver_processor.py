@@ -42,6 +42,13 @@ from spark_pipeline_framework.utilities.fhir_helpers.get_fhir_client import (
 )
 
 
+def _is_short_final_page_after_next_link(
+    seen_next_link_in_walk: bool, page_size: Optional[int], rows: List[Any]
+) -> bool:
+    """True when the SDK already followed every next link in this walk and this page is short."""
+    return bool(seen_next_link_in_walk and page_size and len(rows) < page_size)
+
+
 class FhirReceiverProcessor:
     """
     This class processes the fhir receiver requests.  It has no dependencies on spark and can be used in any async
@@ -630,10 +637,8 @@ class FhirReceiverProcessor:
                                         additional_parameters,
                                     )
                                 )
-                            elif (
-                                seen_next_link_in_walk
-                                and page_size
-                                and len(json_resources) < page_size
+                            elif _is_short_final_page_after_next_link(
+                                seen_next_link_in_walk, page_size, json_resources
                             ):
                                 # The SDK already followed every next link in this walk, and this final
                                 # short page has none, so the server has no more rows. Restarting with

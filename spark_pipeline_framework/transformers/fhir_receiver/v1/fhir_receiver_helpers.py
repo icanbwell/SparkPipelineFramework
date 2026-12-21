@@ -52,6 +52,11 @@ class GetBatchResult(NamedTuple):
     errors: List[str]
 
 
+def _repeats_id_above_cursor(seen_cursors: Set[str], last_resource: Any) -> bool:
+    """True when the id:above cursor this page would send was already sent earlier in the walk."""
+    return "id" in last_resource and last_resource["id"] in seen_cursors
+
+
 class FhirReceiverHelpers:
     @staticmethod
     # function that is called for each partition
@@ -1114,14 +1119,16 @@ class FhirReceiverHelpers:
                                         additional_parameters,
                                     )
                                 )
+                            elif _repeats_id_above_cursor(
+                                seen_id_above_cursors, last_json_resource
+                            ):
+                                # same cursor as an earlier page: the server returns that page again,
+                                # so stop here instead of looping (this page's rows were already returned)
+                                has_next_page = False
+                                resources1 = FhirResourceList()
                             elif "id" in last_json_resource:
                                 # use id:above to optimize the next query
                                 id_of_last_resource = last_json_resource["id"]
-                                if id_of_last_resource in seen_id_above_cursors:
-                                    # same cursor as an earlier page: the server returns that page again,
-                                    # so stop here instead of looping (this page's rows were already returned)
-                                    has_next_page = False
-                                    resources1 = FhirResourceList()
                                 seen_id_above_cursors.add(id_of_last_resource)
                                 if not additional_parameters:
                                     additional_parameters = []
