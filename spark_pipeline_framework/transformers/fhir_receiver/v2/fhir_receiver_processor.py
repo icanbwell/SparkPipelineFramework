@@ -49,6 +49,13 @@ def _is_short_final_page_after_next_link(
     return bool(seen_next_link_in_walk and page_size and len(rows) < page_size)
 
 
+def _repeats_id_above_cursor(
+    seen_cursors: Set[str], last_resource: Dict[str, Any]
+) -> bool:
+    """True when the id:above cursor this page would send was already sent earlier in the walk."""
+    return "id" in last_resource and last_resource["id"] in seen_cursors
+
+
 class FhirReceiverProcessor:
     """
     This class processes the fhir receiver requests.  It has no dependencies on spark and can be used in any async
@@ -645,19 +652,24 @@ class FhirReceiverProcessor:
                                 # id:above here cycles on the new server shape, so stop instead.
                                 has_next_page = False
                             elif (
+                                _repeats_id_above_cursor(
+                                    seen_id_above_cursors, last_json_resource
+                                )
+                                and parameters.use_id_above_for_paging
+                            ):
+                                # no progress since the last fallback cursor: stop rather than loop
+                                logger.warning(
+                                    f"id:above cursor already used on this walk; stopping paging (page {loop_number})"
+                                )
+                                has_next_page = False
+                                # this page only repeats rows already returned, so do not append it
+                                result_response = []
+                            elif (
                                 "id" in last_json_resource
                                 and parameters.use_id_above_for_paging
                             ):
                                 # use id:above to optimize the next query
                                 id_of_last_resource = last_json_resource["id"]
-                                if id_of_last_resource in seen_id_above_cursors:
-                                    # no progress since the last fallback cursor: stop rather than loop
-                                    logger.warning(
-                                        f"id:above cursor already used on this walk; stopping paging (page {loop_number})"
-                                    )
-                                    has_next_page = False
-                                    # this page only repeats rows already returned, so do not append it
-                                    result_response = []
                                 seen_id_above_cursors.add(id_of_last_resource)
                                 if not additional_parameters:
                                     additional_parameters = []
