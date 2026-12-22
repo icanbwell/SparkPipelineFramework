@@ -179,6 +179,24 @@ def _ids(rows: List[str]) -> List[str]:
             2,
             id="repeated-cursor-stops-and-drops-page",
         ),
+        pytest.param(
+            "short page in the middle that still has a next link does not stop the walk",
+            [
+                FakeCall(
+                    pages=[
+                        FakePage(
+                            rows=["a", "b"], next_url="http://fhir-server/x?_uuid=b"
+                        ),
+                        FakePage(rows=["c"], next_url="http://fhir-server/x?_uuid=c"),
+                        FakePage(rows=["d"]),
+                    ]
+                ),
+            ],
+            2,
+            ["a", "b", "c", "d"],
+            1,
+            id="short-middle-page-with-next-link-continues",
+        ),
     ],
 )
 async def test_paging_walk_terminates_and_keeps_every_row(
