@@ -1124,6 +1124,9 @@ class FhirReceiverHelpers:
                             ):
                                 # same cursor as an earlier page: the server returns that page again,
                                 # so stop here instead of looping (this page's rows were already returned)
+                                get_logger(__name__).warning(
+                                    f"id:above cursor already used on this walk; stopping paging (page {loop_number})"
+                                )
                                 has_next_page = False
                                 resources1 = FhirResourceList()
                             elif "id" in last_json_resource:

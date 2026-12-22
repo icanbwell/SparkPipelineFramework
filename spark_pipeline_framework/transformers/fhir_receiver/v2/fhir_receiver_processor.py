@@ -653,7 +653,7 @@ class FhirReceiverProcessor:
                                 if id_of_last_resource in seen_id_above_cursors:
                                     # no progress since the last fallback cursor: stop rather than loop
                                     logger.warning(
-                                        f"id:above cursor {id_of_last_resource} was already used; stopping paging"
+                                        f"id:above cursor already used on this walk; stopping paging (page {loop_number})"
                                     )
                                     has_next_page = False
                                     # this page only repeats rows already returned, so do not append it
