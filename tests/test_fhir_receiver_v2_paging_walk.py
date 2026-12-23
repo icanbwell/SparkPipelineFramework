@@ -5,6 +5,7 @@ The SDK follows next links inside one send call and yields each page. These test
 send boundary, so no HTTP server is needed. Rows are synthetic.
 """
 
+import logging
 from dataclasses import dataclass
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
@@ -12,6 +13,7 @@ import pytest
 
 from spark_pipeline_framework.transformers.fhir_receiver.v2.fhir_receiver_processor import (
     FhirReceiverProcessor,
+    _repeats_id_above_cursor,
 )
 from spark_pipeline_framework.transformers.fhir_receiver.v2.structures.get_batch_result import (
     GetBatchResult,
@@ -197,6 +199,24 @@ def _ids(rows: List[str]) -> List[str]:
             1,
             id="short-middle-page-with-next-link-continues",
         ),
+        pytest.param(
+            "full page with no next link is not short: restarts with id:above from its last row",
+            [
+                FakeCall(
+                    pages=[
+                        FakePage(
+                            rows=["a", "b"], next_url="http://fhir-server/x?_uuid=b"
+                        ),
+                        FakePage(rows=["c", "d"]),
+                    ]
+                ),
+                FakeCall(pages=[FakePage(rows=[])]),
+            ],
+            2,
+            ["a", "b", "c", "d"],
+            2,
+            id="full-page-no-next-link-restarts-with-cursor",
+        ),
     ],
 )
 async def test_paging_walk_terminates_and_keeps_every_row(
@@ -212,3 +232,43 @@ async def test_paging_walk_terminates_and_keeps_every_row(
 
     assert _ids(rows) == expected_ids, scenario
     assert len(state["sent_cursors"]) == expected_sends, scenario
+
+
+@pytest.mark.asyncio
+async def test_repeated_cursor_logs_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls = [
+        FakeCall(pages=[FakePage(rows=["a", "b"])]),
+        FakeCall(pages=[FakePage(rows=["a", "b"])]),
+    ]
+    _run_walk(monkeypatch, calls, page_size=2)
+
+    with caplog.at_level(logging.WARNING):
+        rows = await _collect(page_size=2)
+
+    warnings = [
+        r
+        for r in caplog.records
+        if r.levelno == logging.WARNING
+        and "id:above cursor already used on this walk" in r.getMessage()
+    ]
+    assert _ids(rows) == ["a", "b"]
+    assert len(warnings) == 1
+    assert "page 2" in warnings[0].getMessage()
+
+
+@pytest.mark.parametrize(
+    "last_resource, expected",
+    [
+        pytest.param(
+            {"resourceType": "CareTeam", "id": "a"}, True, id="id_already_sent"
+        ),
+        pytest.param({"resourceType": "CareTeam", "id": "z"}, False, id="new_id"),
+        pytest.param({"resourceType": "CareTeam"}, False, id="no_id_key_never_repeats"),
+    ],
+)
+def test_repeats_id_above_cursor_checks_only_the_last_id(
+    last_resource: Dict[str, Any], expected: bool
+) -> None:
+    assert _repeats_id_above_cursor({"a"}, last_resource) is expected

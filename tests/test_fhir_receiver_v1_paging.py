@@ -8,12 +8,14 @@ against the sort key, so the fallback can return the same rows again. These test
 responses; no server is involved.
 """
 
+import logging
 from typing import Any, Dict, List, Optional
 
 import pytest
 
 from spark_pipeline_framework.transformers.fhir_receiver.v1.fhir_receiver_helpers import (
     FhirReceiverHelpers,
+    _repeats_id_above_cursor,
 )
 
 
@@ -48,7 +50,9 @@ class FakeResponse:
 
 
 def _run_get_all(
-    monkeypatch: pytest.MonkeyPatch, pages: List[FakeResponse]
+    monkeypatch: pytest.MonkeyPatch,
+    pages: List[FakeResponse],
+    sort_fields: Optional[List[str]] = None,
 ) -> tuple[list[str], int]:
     calls: List[Dict[str, Any]] = []
 
@@ -79,7 +83,7 @@ def _run_get_all(
         include_only_properties=["id", "subject"],
         last_updated_after=None,
         last_updated_before=None,
-        sort_fields=None,
+        sort_fields=sort_fields,
         auth_server_url=None,
         auth_client_id=None,
         auth_client_secret=None,
@@ -167,6 +171,23 @@ def _run_get_all(
             3,
             id="server_next_link_followed_to_short_final_page",
         ),
+        pytest.param(
+            # the first page's last id is sent as the cursor, and the second page repeats it: stop on page 2
+            [
+                FakeResponse(["a", "b"], None),
+                FakeResponse(["a", "b"], None),
+            ],
+            ["a", "b"],
+            2,
+            id="repeat_on_page_2_drops_page",
+        ),
+        pytest.param(
+            # an empty first page ends the walk after one request
+            [FakeResponse([], None)],
+            [],
+            1,
+            id="empty_first_page_ends_walk",
+        ),
     ],
 )
 def test_get_all_paging_terminates_without_duplicates(
@@ -179,3 +200,60 @@ def test_get_all_paging_terminates_without_duplicates(
 
     assert returned_ids == expected_ids
     assert request_count == expected_requests
+
+
+def test_repeated_cursor_logs_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    pages = [
+        FakeResponse(["a", "b"], None),
+        FakeResponse(["b", "c"], None),
+        FakeResponse(["b", "c"], None),
+    ]
+
+    with caplog.at_level(logging.WARNING):
+        returned_ids, _ = _run_get_all(monkeypatch, pages)
+
+    warnings = [
+        r
+        for r in caplog.records
+        if r.levelno == logging.WARNING
+        and "id:above cursor already used on this walk" in r.getMessage()
+    ]
+    assert returned_ids == ["a", "b", "b", "c"]
+    assert len(warnings) == 1
+    assert "page 3" in warnings[0].getMessage()
+
+
+@pytest.mark.parametrize(
+    "last_resource, expected",
+    [
+        pytest.param(
+            {"resourceType": "CareTeam", "id": "a"}, True, id="id_already_sent"
+        ),
+        pytest.param({"resourceType": "CareTeam", "id": "z"}, False, id="new_id"),
+        pytest.param({"resourceType": "CareTeam"}, False, id="no_id_key_never_repeats"),
+    ],
+)
+def test_repeats_id_above_cursor_checks_only_the_last_id(
+    last_resource: Dict[str, Any], expected: bool
+) -> None:
+    assert _repeats_id_above_cursor({"a"}, last_resource) is expected
+
+
+def test_repeated_cursor_still_stops_with_non_default_sort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # sorting by a field other than _uuid: the same cursor-repeat stop applies, no extra request
+    pages = [
+        FakeResponse(["a", "b"], None),
+        FakeResponse(["b", "c"], None),
+        FakeResponse(["b", "c"], None),
+    ]
+
+    returned_ids, request_count = _run_get_all(
+        monkeypatch, pages, sort_fields=["_lastUpdated"]
+    )
+
+    assert returned_ids == ["a", "b", "b", "c"]
+    assert request_count == 3
