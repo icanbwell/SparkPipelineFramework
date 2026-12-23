@@ -12,6 +12,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 import pytest
+from helix_fhir_client_sdk.filters.sort_field import SortField
 
 from spark_pipeline_framework.transformers.fhir_receiver.v1.fhir_receiver_helpers import (
     FhirReceiverHelpers,
@@ -52,7 +53,7 @@ class FakeResponse:
 def _run_get_all(
     monkeypatch: pytest.MonkeyPatch,
     pages: List[FakeResponse],
-    sort_fields: Optional[List[str]] = None,
+    sort_fields: Optional[List[SortField]] = None,
 ) -> tuple[list[str], int]:
     calls: List[Dict[str, Any]] = []
 
@@ -252,7 +253,7 @@ def test_repeated_cursor_still_stops_with_non_default_sort(
     ]
 
     returned_ids, request_count = _run_get_all(
-        monkeypatch, pages, sort_fields=["_lastUpdated"]
+        monkeypatch, pages, sort_fields=[SortField("_lastUpdated")]
     )
 
     assert returned_ids == ["a", "b", "b", "c"]
