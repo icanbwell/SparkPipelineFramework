@@ -661,7 +661,8 @@ class FhirReceiverProcessor:
                             ):
                                 # no progress since the last fallback cursor: stop rather than loop
                                 logger.warning(
-                                    f"id:above cursor already used on this walk; stopping paging (page {loop_number})"
+                                    f"id:above cursor already used on this walk; stopping paging "
+                                    f"(resource {parameters.resource_type}, page {loop_number}, dropped {len(json_resources)} rows)"
                                 )
                                 has_next_page = False
                                 # this page only repeats rows already returned, so do not append it
