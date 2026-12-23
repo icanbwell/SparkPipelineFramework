@@ -644,12 +644,14 @@ class FhirReceiverProcessor:
                                         additional_parameters,
                                     )
                                 )
-                            elif _is_short_final_page_after_next_link(
+                            elif not errors and _is_short_final_page_after_next_link(
                                 seen_next_link_in_walk, page_size, json_resources
                             ):
                                 # The SDK already followed every next link in this walk, and this final
                                 # short page has none, so the server has no more rows. Restarting with
                                 # id:above here cycles on the new server shape, so stop instead.
+                                # A page that carries errors is not proof of that: the server drops the
+                                # next link when a row fails mid-stream, so fall through to id:above.
                                 has_next_page = False
                             elif (
                                 _repeats_id_above_cursor(

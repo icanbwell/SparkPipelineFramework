@@ -15,6 +15,9 @@ from spark_pipeline_framework.transformers.fhir_receiver.v2.fhir_receiver_proces
     FhirReceiverProcessor,
     _repeats_id_above_cursor,
 )
+from spark_pipeline_framework.transformers.fhir_receiver.v2.structures.get_batch_error import (
+    GetBatchError,
+)
 from spark_pipeline_framework.transformers.fhir_receiver.v2.structures.get_batch_result import (
     GetBatchResult,
 )
@@ -30,6 +33,7 @@ class FakePage:
     status: int = 200
     url: str = "http://fhir-server/CareTeam"
     request_id: Optional[str] = None
+    error_count: int = 0
 
     def get_response_text(self) -> str:
         return ""
@@ -72,7 +76,15 @@ def _run_walk(
             resources=[
                 f'{{"id": "{r}", "resourceType": "CareTeam"}}' for r in response.rows
             ],
-            errors=[],
+            errors=[
+                GetBatchError(
+                    url=response.url,
+                    status_code=response.status,
+                    error_text="mid-stream error",
+                    request_id=response.request_id,
+                )
+                for _ in range(response.error_count)
+            ],
         )
 
     monkeypatch.setattr(FhirReceiverProcessor, "send_fhir_request_async", fake_send)
@@ -272,3 +284,29 @@ def test_repeats_id_above_cursor_checks_only_the_last_id(
     last_resource: Dict[str, Any], expected: bool
 ) -> None:
     assert _repeats_id_above_cursor({"a"}, last_resource) is expected
+
+
+@pytest.mark.asyncio
+async def test_short_page_with_error_after_next_link_does_not_end_the_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A short page that carries an error and no next link is not proof the server ran out of rows."""
+    calls = [
+        FakeCall(
+            pages=[
+                FakePage(rows=["a", "b"], next_url="http://fhir-server/x?_uuid=b"),
+                FakePage(rows=["c"], error_count=1),
+            ]
+        ),
+        FakeCall(
+            pages=[
+                FakePage(rows=["d", "e"], next_url="http://fhir-server/x?_uuid=e"),
+                FakePage(rows=["f"]),
+            ]
+        ),
+    ]
+    state = _run_walk(monkeypatch, calls, 2)
+    rows = await _collect(2)
+
+    assert _ids(rows) == ["a", "b", "c", "d", "e", "f"]
+    assert state["sent_cursors"] == [None, "c"]
