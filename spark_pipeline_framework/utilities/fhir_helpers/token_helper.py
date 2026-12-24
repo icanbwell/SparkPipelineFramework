@@ -5,6 +5,9 @@ import requests
 from requests.auth import HTTPBasicAuth
 
 from spark_pipeline_framework.logger.yarn_logger import get_logger
+from spark_pipeline_framework.utilities.url_validator.outbound_url_validator import (
+    validate_outbound_url,
+)
 
 # Without a timeout, a hung auth server blocked the calling Spark task forever.
 DEFAULT_AUTH_TIMEOUT_SECONDS = 30
@@ -57,6 +60,7 @@ class TokenHelper:
     ) -> Optional[str]:
         # Validate before attaching credentials, so a hostile token_url can't redirect them.
         _validate_url_scheme(token_url, parameter_name="token_url")
+        validate_outbound_url(token_url, parameter_name="token_url")
 
         # Prepare the headers and body for the request
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
@@ -117,6 +121,7 @@ class TokenHelper:
         logger = get_logger(__name__)
         try:
             _validate_url_scheme(well_known_url, parameter_name="well_known_url")
+            validate_outbound_url(well_known_url, parameter_name="well_known_url")
             well_known_response = requests.get(
                 well_known_url,
                 timeout=timeout_seconds,
