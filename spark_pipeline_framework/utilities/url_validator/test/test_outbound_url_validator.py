@@ -18,6 +18,9 @@ from spark_pipeline_framework.utilities.url_validator.outbound_url_validator imp
         "http://[fe80::1]/",
         "http://[fd00:ec2::254]/latest/meta-data/",
         "http://[::ffff:169.254.169.254]/",
+        # zone ids on IP literals, including one getaddrinfo rejects outright
+        "http://[::ffff:169.254.169.254%2500000000001]/",
+        "http://[fe80::1%25eth0]/",
     ],
 )
 def test_blocks_link_local_and_metadata_addresses(url: str) -> None:

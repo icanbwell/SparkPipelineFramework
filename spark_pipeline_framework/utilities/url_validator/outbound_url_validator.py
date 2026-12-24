@@ -40,6 +40,25 @@ def _is_blocked(address: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) ->
     return any(effective in network for network in _BLOCKED_NETWORKS)
 
 
+def _ip_literal(
+    host: str,
+) -> Union[ipaddress.IPv4Address, ipaddress.IPv6Address, None]:
+    """The address if `host` is an IP literal (any IPv6 zone id is dropped), else None."""
+    try:
+        return ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return None
+
+
+def _raise_if_blocked(
+    address: Union[ipaddress.IPv4Address, ipaddress.IPv6Address], parameter_name: str
+) -> None:
+    if _is_blocked(address):
+        raise UnsafeUrlError(
+            parameter_name, f"resolves to a blocked link-local address ({address})"
+        )
+
+
 def validate_outbound_url(url: str, *, parameter_name: str = "url") -> None:
     """
     Raise `UnsafeUrlError` (a `ValueError`) if `url` is not http(s), has no host,
@@ -63,6 +82,13 @@ def validate_outbound_url(url: str, *, parameter_name: str = "url") -> None:
     except ValueError:
         raise UnsafeUrlError(parameter_name, "has an invalid port") from None
 
+    # An IP literal is checked directly: a malformed zone id (e.g. "%2500000000001")
+    # makes getaddrinfo fail, which must not let the address through.
+    literal = _ip_literal(host)
+    if literal is not None:
+        _raise_if_blocked(literal, parameter_name)
+        return
+
     try:
         resolved = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror:
@@ -73,7 +99,4 @@ def validate_outbound_url(url: str, *, parameter_name: str = "url") -> None:
 
     for _family, _type, _proto, _canonname, sockaddr in resolved:
         address = ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0])
-        if _is_blocked(address):
-            raise UnsafeUrlError(
-                parameter_name, f"resolves to a blocked link-local address ({address})"
-            )
+        _raise_if_blocked(address, parameter_name)

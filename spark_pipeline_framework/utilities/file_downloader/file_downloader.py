@@ -17,6 +17,20 @@ from spark_pipeline_framework.utilities.url_validator.validated_get import (
 
 
 class ThrowOnErrorOpener(url_request.FancyURLopener):
+    def redirect_internal(
+        self, url: str, fp: Any, errcode: int, errmsg: str, headers: Any, data: Any
+    ) -> Any:
+        # `url` has no scheme here (the opener splits it off into `self.type`,
+        # which the typeshed stubs do not declare).
+        target = headers.get("location") or headers.get("uri")
+        if target:
+            scheme: str = getattr(self, "type", "http")
+            validate_outbound_url(
+                url_parse.urljoin(f"{scheme}:{url}", target),
+                parameter_name="redirect url",
+            )
+        return super().redirect_internal(url, fp, errcode, errmsg, headers, data)
+
     def http_error_default(
         self, url: str, fp: Any, errcode: int, errmsg: str, headers: Any
     ) -> Any:
