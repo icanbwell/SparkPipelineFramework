@@ -3,7 +3,7 @@ import json
 from datetime import datetime
 from json import JSONDecodeError
 from logging import Logger
-from typing import Any, Dict, List, Optional, Union, cast
+from typing import Any, Dict, List, Optional, Set, Union, cast
 from typing import (
     Iterable,
     AsyncGenerator,
@@ -40,6 +40,13 @@ from spark_pipeline_framework.utilities.fhir_helpers.fhir_receiver_exception imp
 from spark_pipeline_framework.utilities.fhir_helpers.get_fhir_client import (
     get_fhir_client,
 )
+
+
+def _repeats_id_above_cursor(
+    seen_cursors: Set[str], last_resource: Dict[str, Any]
+) -> bool:
+    """True when the id:above cursor this page would send was already sent earlier in the walk."""
+    return "id" in last_resource and last_resource["id"] in seen_cursors
 
 
 class FhirReceiverProcessor:
@@ -547,6 +554,8 @@ class FhirReceiverProcessor:
         server_page_number: int = 0
         has_next_page: bool = True
         loop_number: int = 0
+        # id:above cursors already used by the fallback, to stop a cycle
+        seen_id_above_cursors: Set[str] = set()
         logger: Logger = get_logger(
             __name__,
             level=(
@@ -626,11 +635,26 @@ class FhirReceiverProcessor:
                                     )
                                 )
                             elif (
+                                _repeats_id_above_cursor(
+                                    seen_id_above_cursors, last_json_resource
+                                )
+                                and parameters.use_id_above_for_paging
+                            ):
+                                # no progress since the last fallback cursor: stop rather than loop
+                                logger.warning(
+                                    f"id:above cursor already used on this walk; stopping paging "
+                                    f"(resource {parameters.resource_type}, page {loop_number}, dropped {len(json_resources)} rows)"
+                                )
+                                has_next_page = False
+                                # this page only repeats rows already returned, so do not append it
+                                result_response = []
+                            elif (
                                 "id" in last_json_resource
                                 and parameters.use_id_above_for_paging
                             ):
                                 # use id:above to optimize the next query
                                 id_of_last_resource = last_json_resource["id"]
+                                seen_id_above_cursors.add(id_of_last_resource)
                                 if not additional_parameters:
                                     additional_parameters = []
                                 # remove any entry for id:above

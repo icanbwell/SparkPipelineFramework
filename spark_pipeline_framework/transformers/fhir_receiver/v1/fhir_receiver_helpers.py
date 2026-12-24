@@ -9,6 +9,7 @@ from typing import (
     Iterable,
     List,
     Optional,
+    Set,
     Union,
     cast,
     NamedTuple,
@@ -49,6 +50,11 @@ from spark_pipeline_framework.utilities.flattener.flattener import flatten
 class GetBatchResult(NamedTuple):
     resources: List[str]
     errors: List[str]
+
+
+def _repeats_id_above_cursor(seen_cursors: Set[str], last_resource: Any) -> bool:
+    """True when the id:above cursor this page would send was already sent earlier in the walk."""
+    return "id" in last_resource and last_resource["id"] in seen_cursors
 
 
 class FhirReceiverHelpers:
@@ -972,6 +978,8 @@ class FhirReceiverHelpers:
         refresh_token_function: Optional[RefreshTokenFunction],
     ) -> GetBatchResult:
         resources: List[str] = []
+        # id:above cursors already sent in this walk; the server returns the same page for the same cursor
+        seen_id_above_cursors: Set[str] = set()
         errors: List[str] = []
         if not page_size:
             page_size = limit
@@ -1111,9 +1119,21 @@ class FhirReceiverHelpers:
                                         additional_parameters,
                                     )
                                 )
+                            elif _repeats_id_above_cursor(
+                                seen_id_above_cursors, last_json_resource
+                            ):
+                                # same cursor as an earlier page: the server returns that page again,
+                                # so stop here instead of looping (this page's rows were already returned)
+                                get_logger(__name__).warning(
+                                    f"id:above cursor already used on this walk; stopping paging "
+                                    f"(resource {resource_name}, page {loop_number}, dropped {len(json_resources)} rows)"
+                                )
+                                has_next_page = False
+                                resources1 = FhirResourceList()
                             elif "id" in last_json_resource:
                                 # use id:above to optimize the next query
                                 id_of_last_resource = last_json_resource["id"]
+                                seen_id_above_cursors.add(id_of_last_resource)
                                 if not additional_parameters:
                                     additional_parameters = []
                                 # remove any entry for id:above
