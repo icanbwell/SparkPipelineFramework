@@ -42,13 +42,6 @@ from spark_pipeline_framework.utilities.fhir_helpers.get_fhir_client import (
 )
 
 
-def _is_short_final_page_after_next_link(
-    seen_next_link_in_walk: bool, page_size: Optional[int], rows: List[Any]
-) -> bool:
-    """True when the SDK already followed every next link in this walk and this page is short."""
-    return bool(seen_next_link_in_walk and page_size and len(rows) < page_size)
-
-
 def _repeats_id_above_cursor(
     seen_cursors: Set[str], last_resource: Dict[str, Any]
 ) -> bool:
@@ -561,8 +554,6 @@ class FhirReceiverProcessor:
         server_page_number: int = 0
         has_next_page: bool = True
         loop_number: int = 0
-        # True once the server has sent a next link during this walk
-        seen_next_link_in_walk: bool = False
         # id:above cursors already used by the fallback, to stop a cycle
         seen_id_above_cursors: Set[str] = set()
         logger: Logger = get_logger(
@@ -628,7 +619,6 @@ class FhirReceiverProcessor:
                         if len(json_resources) > 0:  # received any resources back
                             last_json_resource = json_resources[-1]
                             if result.next_url:
-                                seen_next_link_in_walk = True
                                 # if server has sent back a next url then use that
                                 next_url: Optional[str] = result.next_url
                                 next_uri: furl = furl(next_url)
@@ -644,15 +634,6 @@ class FhirReceiverProcessor:
                                         additional_parameters,
                                     )
                                 )
-                            elif not errors and _is_short_final_page_after_next_link(
-                                seen_next_link_in_walk, page_size, json_resources
-                            ):
-                                # The SDK already followed every next link in this walk, and this final
-                                # short page has none, so the server has no more rows. Restarting with
-                                # id:above here cycles on the new server shape, so stop instead.
-                                # A page that carries errors is not proof of that: the server drops the
-                                # next link when a row fails mid-stream, so fall through to id:above.
-                                has_next_page = False
                             elif (
                                 _repeats_id_above_cursor(
                                     seen_id_above_cursors, last_json_resource

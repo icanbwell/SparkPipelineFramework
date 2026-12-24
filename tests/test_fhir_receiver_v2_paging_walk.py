@@ -118,7 +118,7 @@ def _ids(rows: List[str]) -> List[str]:
     "scenario, calls, page_size, expected_ids, expected_sends",
     [
         pytest.param(
-            "new shape: full page with next link, then short final page with no next link",
+            "new shape: full page with next link, then short final page with no next link; the id:above probe returns nothing",
             [
                 FakeCall(
                     pages=[
@@ -128,11 +128,12 @@ def _ids(rows: List[str]) -> List[str]:
                         FakePage(rows=["c"]),
                     ]
                 ),
+                FakeCall(pages=[FakePage(rows=[])]),
             ],
             2,
             ["a", "b", "c"],
-            1,
-            id="new-shape-short-final-page-stops",
+            2,
+            id="new-shape-short-final-page-ends-on-empty-probe",
         ),
         pytest.param(
             "old shape: short final page still has a next link, then empty 200",
@@ -205,10 +206,11 @@ def _ids(rows: List[str]) -> List[str]:
                         FakePage(rows=["d"]),
                     ]
                 ),
+                FakeCall(pages=[FakePage(rows=[])]),
             ],
             2,
             ["a", "b", "c", "d"],
-            1,
+            2,
             id="short-middle-page-with-next-link-continues",
         ),
         pytest.param(
@@ -287,7 +289,7 @@ def test_repeats_id_above_cursor_checks_only_the_last_id(
 
 
 @pytest.mark.asyncio
-async def test_short_page_with_error_after_next_link_does_not_end_the_walk(
+async def test_short_page_with_error_and_no_next_link_restarts_with_cursor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A short page that carries an error and no next link is not proof the server ran out of rows."""
@@ -304,9 +306,10 @@ async def test_short_page_with_error_after_next_link_does_not_end_the_walk(
                 FakePage(rows=["f"]),
             ]
         ),
+        FakeCall(pages=[FakePage(rows=[])]),
     ]
     state = _run_walk(monkeypatch, calls, 2)
     rows = await _collect(2)
 
     assert _ids(rows) == ["a", "b", "c", "d", "e", "f"]
-    assert state["sent_cursors"] == [None, "c"]
+    assert state["sent_cursors"] == [None, "c", "f"]
