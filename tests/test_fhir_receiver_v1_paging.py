@@ -16,13 +16,14 @@ from helix_fhir_client_sdk.filters.sort_field import SortField
 
 from spark_pipeline_framework.transformers.fhir_receiver.v1.fhir_receiver_helpers import (
     FhirReceiverHelpers,
-    _repeats_id_above_cursor,
 )
 
 
 class FakeResource:
-    def __init__(self, resource_id: str) -> None:
-        self._data: Dict[str, Any] = {"resourceType": "CareTeam", "id": resource_id}
+    def __init__(self, resource_id: Optional[str]) -> None:
+        self._data: Dict[str, Any] = {"resourceType": "CareTeam"}
+        if resource_id is not None:
+            self._data["id"] = resource_id
 
     def dict(self) -> Dict[str, Any]:
         return dict(self._data)
@@ -35,7 +36,9 @@ class FakeResource:
 
 
 class FakeResponse:
-    def __init__(self, resource_ids: List[str], next_url: Optional[str]) -> None:
+    def __init__(
+        self, resource_ids: List[Optional[str]], next_url: Optional[str]
+    ) -> None:
         self.status = 200
         self.next_url = next_url
         self.access_token = None
@@ -54,7 +57,7 @@ def _run_get_all(
     monkeypatch: pytest.MonkeyPatch,
     pages: List[FakeResponse],
     sort_fields: Optional[List[SortField]] = None,
-) -> tuple[list[str], int]:
+) -> tuple[list[Optional[str]], int]:
     calls: List[Dict[str, Any]] = []
 
     async def fake_send(**kwargs: Any) -> FakeResponse:
@@ -109,7 +112,7 @@ def _run_get_all(
 
     import json
 
-    returned_ids = [json.loads(r)["id"] for r in result.resources]
+    returned_ids = [json.loads(r).get("id") for r in result.resources]
     return returned_ids, len(calls)
 
 
@@ -126,6 +129,16 @@ def _run_get_all(
             ["a", "b", "b", "c"],
             3,
             id="repeated_id_above_cursor_stops_walk",
+        ),
+        pytest.param(
+            # the last resource has no id, so there is no cursor to send: the walk moves on and ends on the empty page
+            [
+                FakeResponse(["a", None], None),
+                FakeResponse([], None),
+            ],
+            ["a", None],
+            2,
+            id="last_resource_without_id_sends_no_cursor_and_walk_ends",
         ),
         pytest.param(
             # parity with master: two owners sharing id "a" are both returned, even under id-only projection
@@ -194,7 +207,7 @@ def _run_get_all(
 def test_get_all_paging_terminates_without_duplicates(
     monkeypatch: pytest.MonkeyPatch,
     pages: List[FakeResponse],
-    expected_ids: List[str],
+    expected_ids: List[Optional[str]],
     expected_requests: int,
 ) -> None:
     returned_ids, request_count = _run_get_all(monkeypatch, pages)
@@ -224,22 +237,6 @@ def test_repeated_cursor_logs_warning(
     assert returned_ids == ["a", "b", "b", "c"]
     assert len(warnings) == 1
     assert "page 3" in warnings[0].getMessage()
-
-
-@pytest.mark.parametrize(
-    "last_resource, expected",
-    [
-        pytest.param(
-            {"resourceType": "CareTeam", "id": "a"}, True, id="id_already_sent"
-        ),
-        pytest.param({"resourceType": "CareTeam", "id": "z"}, False, id="new_id"),
-        pytest.param({"resourceType": "CareTeam"}, False, id="no_id_key_never_repeats"),
-    ],
-)
-def test_repeats_id_above_cursor_checks_only_the_last_id(
-    last_resource: Dict[str, Any], expected: bool
-) -> None:
-    assert _repeats_id_above_cursor({"a"}, last_resource) is expected
 
 
 def test_repeated_cursor_still_stops_with_non_default_sort(

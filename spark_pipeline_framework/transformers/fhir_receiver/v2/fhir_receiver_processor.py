@@ -31,6 +31,9 @@ from spark_pipeline_framework.transformers.fhir_receiver.v2.structures.get_batch
 from spark_pipeline_framework.utilities.fhir_helpers.fhir_get_response_item import (
     FhirGetResponseItem,
 )
+from spark_pipeline_framework.utilities.fhir_helpers.fhir_paging_guard import (
+    repeats_id_above_cursor,
+)
 from spark_pipeline_framework.utilities.fhir_helpers.fhir_parser_exception import (
     FhirParserException,
 )
@@ -40,13 +43,6 @@ from spark_pipeline_framework.utilities.fhir_helpers.fhir_receiver_exception imp
 from spark_pipeline_framework.utilities.fhir_helpers.get_fhir_client import (
     get_fhir_client,
 )
-
-
-def _repeats_id_above_cursor(
-    seen_cursors: Set[str], last_resource: Dict[str, Any]
-) -> bool:
-    """True when the id:above cursor this page would send was already sent earlier in the walk."""
-    return "id" in last_resource and last_resource["id"] in seen_cursors
 
 
 class FhirReceiverProcessor:
@@ -635,12 +631,13 @@ class FhirReceiverProcessor:
                                     )
                                 )
                             elif (
-                                _repeats_id_above_cursor(
+                                repeats_id_above_cursor(
                                     seen_id_above_cursors, last_json_resource
                                 )
                                 and parameters.use_id_above_for_paging
                             ):
-                                # no progress since the last fallback cursor: stop rather than loop
+                                # this id:above cursor was already sent on this walk, so the server is
+                                # returning rows we have read: stop rather than loop
                                 logger.warning(
                                     f"id:above cursor already used on this walk; stopping paging "
                                     f"(resource {parameters.resource_type}, page {loop_number}, dropped {len(json_resources)} rows)"

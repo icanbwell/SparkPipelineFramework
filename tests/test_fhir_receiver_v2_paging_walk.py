@@ -13,7 +13,6 @@ import pytest
 
 from spark_pipeline_framework.transformers.fhir_receiver.v2.fhir_receiver_processor import (
     FhirReceiverProcessor,
-    _repeats_id_above_cursor,
 )
 from spark_pipeline_framework.transformers.fhir_receiver.v2.structures.get_batch_error import (
     GetBatchError,
@@ -24,6 +23,8 @@ from spark_pipeline_framework.transformers.fhir_receiver.v2.structures.get_batch
 from spark_pipeline_framework.transformers.fhir_receiver.v2.test.fhir_receiver_processor.get_fhir_receiver_parameters import (
     get_fhir_receiver_parameters,
 )
+
+NO_ID = "<no id>"  # row marker: a resource that has no id
 
 
 @dataclass
@@ -74,7 +75,12 @@ def _run_walk(
     def fake_read(*, response: FakePage, **_: Any) -> GetBatchResult:
         return GetBatchResult(
             resources=[
-                f'{{"id": "{r}", "resourceType": "CareTeam"}}' for r in response.rows
+                (
+                    '{"resourceType": "CareTeam"}'
+                    if r == NO_ID
+                    else f'{{"id": "{r}", "resourceType": "CareTeam"}}'
+                )
+                for r in response.rows
             ],
             errors=[
                 GetBatchError(
@@ -272,22 +278,6 @@ async def test_repeated_cursor_logs_warning(
     assert "page 2" in warnings[0].getMessage()
 
 
-@pytest.mark.parametrize(
-    "last_resource, expected",
-    [
-        pytest.param(
-            {"resourceType": "CareTeam", "id": "a"}, True, id="id_already_sent"
-        ),
-        pytest.param({"resourceType": "CareTeam", "id": "z"}, False, id="new_id"),
-        pytest.param({"resourceType": "CareTeam"}, False, id="no_id_key_never_repeats"),
-    ],
-)
-def test_repeats_id_above_cursor_checks_only_the_last_id(
-    last_resource: Dict[str, Any], expected: bool
-) -> None:
-    assert _repeats_id_above_cursor({"a"}, last_resource) is expected
-
-
 @pytest.mark.asyncio
 async def test_short_page_with_error_and_no_next_link_restarts_with_cursor(
     monkeypatch: pytest.MonkeyPatch,
@@ -313,3 +303,18 @@ async def test_short_page_with_error_and_no_next_link_restarts_with_cursor(
 
     assert _ids(rows) == ["a", "b", "c", "d", "e", "f"]
     assert state["sent_cursors"] == [None, "c", "f"]
+
+
+@pytest.mark.asyncio
+async def test_last_resource_without_id_does_not_send_an_id_above_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page whose last resource has no id gives no cursor to send, so the walk must not invent one."""
+    calls = [
+        FakeCall(pages=[FakePage(rows=["a", NO_ID])]),
+        FakeCall(pages=[FakePage(rows=[])]),
+    ]
+    state = _run_walk(monkeypatch, calls, 2)
+    rows = await _collect(2)
+    assert len(rows) == 2
+    assert state["sent_cursors"] == [None, None]

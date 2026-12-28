@@ -35,6 +35,9 @@ from spark_pipeline_framework.utilities.async_helper.v1.async_helper import Asyn
 from spark_pipeline_framework.utilities.fhir_helpers.fhir_get_response_writer import (
     FhirGetResponseWriter,
 )
+from spark_pipeline_framework.utilities.fhir_helpers.fhir_paging_guard import (
+    repeats_id_above_cursor,
+)
 from spark_pipeline_framework.utilities.fhir_helpers.fhir_parser_exception import (
     FhirParserException,
 )
@@ -50,11 +53,6 @@ from spark_pipeline_framework.utilities.flattener.flattener import flatten
 class GetBatchResult(NamedTuple):
     resources: List[str]
     errors: List[str]
-
-
-def _repeats_id_above_cursor(seen_cursors: Set[str], last_resource: Any) -> bool:
-    """True when the id:above cursor this page would send was already sent earlier in the walk."""
-    return "id" in last_resource and last_resource["id"] in seen_cursors
 
 
 class FhirReceiverHelpers:
@@ -1119,11 +1117,12 @@ class FhirReceiverHelpers:
                                         additional_parameters,
                                     )
                                 )
-                            elif _repeats_id_above_cursor(
+                            elif repeats_id_above_cursor(
                                 seen_id_above_cursors, last_json_resource
                             ):
-                                # same cursor as an earlier page: the server returns that page again,
-                                # so stop here instead of looping (this page's rows were already returned)
+                                # this id:above cursor was already sent on this walk, so the server is
+                                # returning rows we have read: stop rather than loop (this page's rows
+                                # were already returned)
                                 get_logger(__name__).warning(
                                     f"id:above cursor already used on this walk; stopping paging "
                                     f"(resource {resource_name}, page {loop_number}, dropped {len(json_resources)} rows)"
