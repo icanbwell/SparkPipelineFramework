@@ -9,6 +9,7 @@ from typing import (
     Iterable,
     List,
     Optional,
+    Set,
     Union,
     cast,
     NamedTuple,
@@ -33,6 +34,9 @@ from spark_pipeline_framework.register import register
 from spark_pipeline_framework.utilities.async_helper.v1.async_helper import AsyncHelper
 from spark_pipeline_framework.utilities.fhir_helpers.fhir_get_response_writer import (
     FhirGetResponseWriter,
+)
+from spark_pipeline_framework.utilities.fhir_helpers.fhir_paging_guard import (
+    repeats_id_above_cursor,
 )
 from spark_pipeline_framework.utilities.fhir_helpers.fhir_parser_exception import (
     FhirParserException,
@@ -972,6 +976,8 @@ class FhirReceiverHelpers:
         refresh_token_function: Optional[RefreshTokenFunction],
     ) -> GetBatchResult:
         resources: List[str] = []
+        # id:above cursors already sent in this walk; the server returns the same page for the same cursor
+        seen_id_above_cursors: Set[str] = set()
         errors: List[str] = []
         if not page_size:
             page_size = limit
@@ -1111,9 +1117,22 @@ class FhirReceiverHelpers:
                                         additional_parameters,
                                     )
                                 )
+                            elif repeats_id_above_cursor(
+                                seen_id_above_cursors, last_json_resource
+                            ):
+                                # this id:above cursor was already sent on this walk, so the server is
+                                # returning rows we have read: stop rather than loop (this page's rows
+                                # were already returned)
+                                get_logger(__name__).warning(
+                                    f"id:above cursor already used on this walk; stopping paging "
+                                    f"(resource {resource_name}, page {loop_number}, dropped {len(json_resources)} rows)"
+                                )
+                                has_next_page = False
+                                resources1 = FhirResourceList()
                             elif "id" in last_json_resource:
                                 # use id:above to optimize the next query
                                 id_of_last_resource = last_json_resource["id"]
+                                seen_id_above_cursors.add(id_of_last_resource)
                                 if not additional_parameters:
                                     additional_parameters = []
                                 # remove any entry for id:above
