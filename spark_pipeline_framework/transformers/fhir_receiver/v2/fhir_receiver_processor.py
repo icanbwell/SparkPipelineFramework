@@ -32,7 +32,9 @@ from spark_pipeline_framework.utilities.fhir_helpers.fhir_get_response_item impo
     FhirGetResponseItem,
 )
 from spark_pipeline_framework.utilities.fhir_helpers.fhir_paging_guard import (
+    next_id_above_cursor,
     repeats_id_above_cursor,
+    uuid_identifier_value,
 )
 from spark_pipeline_framework.utilities.fhir_helpers.fhir_parser_exception import (
     FhirParserException,
@@ -552,6 +554,7 @@ class FhirReceiverProcessor:
         loop_number: int = 0
         # id:above cursors already used by the fallback, to stop a cycle
         seen_id_above_cursors: Set[str] = set()
+        logged_logical_id_cursor = False
         logger: Logger = get_logger(
             __name__,
             level=(
@@ -614,6 +617,18 @@ class FhirReceiverProcessor:
                     if isinstance(json_resources, list):  # normal response
                         if len(json_resources) > 0:  # received any resources back
                             last_json_resource = json_resources[-1]
+                            # the cursor to send on the next request; the guard checks this same value
+                            id_above_cursor = next_id_above_cursor(last_json_resource)
+                            if (
+                                not logged_logical_id_cursor
+                                and uuid_identifier_value(last_json_resource) is None
+                            ):
+                                # once per walk, so a fallback to the logical id is visible
+                                logged_logical_id_cursor = True
+                                logger.info(
+                                    f"id:above cursor for {parameters.resource_type} page {loop_number} uses "
+                                    f"the logical id: last row has no uuid identifier"
+                                )
                             if result.next_url:
                                 # if server has sent back a next url then use that
                                 next_url: Optional[str] = result.next_url
@@ -632,7 +647,7 @@ class FhirReceiverProcessor:
                                 )
                             elif (
                                 repeats_id_above_cursor(
-                                    seen_id_above_cursors, last_json_resource
+                                    seen_id_above_cursors, id_above_cursor
                                 )
                                 and parameters.use_id_above_for_paging
                             ):
@@ -646,12 +661,11 @@ class FhirReceiverProcessor:
                                 # this page only repeats rows already returned, so do not append it
                                 result_response = []
                             elif (
-                                "id" in last_json_resource
+                                id_above_cursor is not None
                                 and parameters.use_id_above_for_paging
                             ):
                                 # use id:above to optimize the next query
-                                id_of_last_resource = last_json_resource["id"]
-                                seen_id_above_cursors.add(id_of_last_resource)
+                                seen_id_above_cursors.add(id_above_cursor)
                                 if not additional_parameters:
                                     additional_parameters = []
                                 # remove any entry for id:above
@@ -662,7 +676,7 @@ class FhirReceiverProcessor:
                                     )
                                 )
                                 additional_parameters.append(
-                                    f"id:above={id_of_last_resource}"
+                                    f"id:above={id_above_cursor}"
                                 )
                             else:
                                 server_page_number += 1
