@@ -619,16 +619,6 @@ class FhirReceiverProcessor:
                             last_json_resource = json_resources[-1]
                             # the cursor to send on the next request; the guard checks this same value
                             id_above_cursor = next_id_above_cursor(last_json_resource)
-                            if (
-                                not logged_logical_id_cursor
-                                and uuid_identifier_value(last_json_resource) is None
-                            ):
-                                # once per walk, so a fallback to the logical id is visible
-                                logged_logical_id_cursor = True
-                                logger.info(
-                                    f"id:above cursor for {parameters.resource_type} page {loop_number} uses "
-                                    f"the logical id: last row has no uuid identifier"
-                                )
                             if result.next_url:
                                 # if server has sent back a next url then use that
                                 next_url: Optional[str] = result.next_url
@@ -665,6 +655,17 @@ class FhirReceiverProcessor:
                                 and parameters.use_id_above_for_paging
                             ):
                                 # use id:above to optimize the next query
+                                if (
+                                    not logged_logical_id_cursor
+                                    and uuid_identifier_value(last_json_resource)
+                                    is None
+                                ):
+                                    # once per walk, so a logical id cursor is visible
+                                    logged_logical_id_cursor = True
+                                    logger.info(
+                                        f"id:above cursor for {parameters.resource_type} page {loop_number} is "
+                                        f"the logical id: last row has no uuid identifier"
+                                    )
                                 seen_id_above_cursors.add(id_above_cursor)
                                 if not additional_parameters:
                                     additional_parameters = []
@@ -795,11 +796,9 @@ class FhirReceiverProcessor:
                             last_json_resource = json_resources[-1]
                             id_of_last_resource = None
                             if parameters.use_uuid_for_id_above:
-                                for identifier in last_json_resource.get(
-                                    "identifier", []
-                                ):
-                                    if identifier.get("id") == "uuid":
-                                        id_of_last_resource = identifier.get("value")
+                                id_of_last_resource = uuid_identifier_value(
+                                    last_json_resource
+                                )
                             elif "id" in last_json_resource:
                                 id_of_last_resource = last_json_resource["id"]
                             if id_of_last_resource:

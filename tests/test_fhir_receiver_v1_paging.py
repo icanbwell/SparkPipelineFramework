@@ -290,12 +290,25 @@ def test_logical_id_cursor_is_logged_only_when_the_uuid_identifier_is_missing(
         _run_get_all(monkeypatch, pages)
 
     messages = [
-        r.getMessage()
-        for r in caplog.records
-        if "uses the logical id" in r.getMessage()
+        r.getMessage() for r in caplog.records if "is the logical id" in r.getMessage()
     ]
     assert len(messages) == 1
     assert "page 2" in messages[0]
+
+
+def test_no_logical_id_log_when_the_server_sends_next_links(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # the fallback is never reached, so no id:above is sent and nothing is logged
+    pages = [
+        FakeResponse([_row("pr-1", None)], "http://fhir-server/CareTeam?_count=1"),
+        FakeResponse([], None),
+    ]
+
+    with caplog.at_level(logging.INFO):
+        _run_get_all(monkeypatch, pages)
+
+    assert not [r for r in caplog.records if "is the logical id" in r.getMessage()]
 
 
 def test_repeated_cursor_still_stops_with_non_default_sort(

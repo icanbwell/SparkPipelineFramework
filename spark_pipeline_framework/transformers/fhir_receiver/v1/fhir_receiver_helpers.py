@@ -8,6 +8,7 @@ from typing import (
     Dict,
     Iterable,
     List,
+    Mapping,
     Optional,
     Set,
     Union,
@@ -1106,20 +1107,13 @@ class FhirReceiverHelpers:
                         if len(json_resources) > 0:  # received any resources back
                             last_json_resource = json_resources[-1]
                             # the cursor to send on the next request; the guard checks this same value.
-                            # The SDK resource only allows direct access to a few keys (id, resourceType)
-                            # outside a transaction, so read the identifier from its dict
-                            last_resource_dict = last_json_resource.dict()
+                            # It is only needed when the server sent no next link. The SDK resource only
+                            # allows direct access to a few keys (id, resourceType) outside a transaction,
+                            # so read the identifier from its dict
+                            last_resource_dict: Mapping[str, Any] = (
+                                {} if result.next_url else last_json_resource.dict()
+                            )
                             id_above_cursor = next_id_above_cursor(last_resource_dict)
-                            if (
-                                not logged_logical_id_cursor
-                                and uuid_identifier_value(last_resource_dict) is None
-                            ):
-                                # once per walk, so a fallback to the logical id is visible
-                                logged_logical_id_cursor = True
-                                get_logger(__name__).info(
-                                    f"id:above cursor for {resource_name} page {loop_number} uses the "
-                                    f"logical id: last row has no uuid identifier"
-                                )
                             if result.next_url:
                                 # if server has sent back a next url then use that
                                 next_url: Optional[str] = result.next_url
@@ -1149,6 +1143,17 @@ class FhirReceiverHelpers:
                                 resources1 = FhirResourceList()
                             elif id_above_cursor is not None:
                                 # use id:above to optimize the next query
+                                if (
+                                    not logged_logical_id_cursor
+                                    and uuid_identifier_value(last_resource_dict)
+                                    is None
+                                ):
+                                    # once per walk, so a logical id cursor is visible
+                                    logged_logical_id_cursor = True
+                                    get_logger(__name__).info(
+                                        f"id:above cursor for {resource_name} page {loop_number} is the "
+                                        f"logical id: last row has no uuid identifier"
+                                    )
                                 seen_id_above_cursors.add(id_above_cursor)
                                 if not additional_parameters:
                                     additional_parameters = []

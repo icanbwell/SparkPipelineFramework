@@ -563,9 +563,89 @@ async def test_logical_id_cursor_is_logged_only_when_the_uuid_identifier_is_miss
         await _collect(page_size=1)
 
     messages = [
-        r.getMessage()
-        for r in caplog.records
-        if "uses the logical id" in r.getMessage()
+        r.getMessage() for r in caplog.records if "is the logical id" in r.getMessage()
     ]
     assert len(messages) == 1
     assert "page 2" in messages[0]
+
+
+@pytest.mark.asyncio
+async def test_no_logical_id_log_when_the_server_sends_next_links(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # the fallback is never reached, so no id:above is sent and nothing is logged
+    calls = [
+        FakeCall(
+            pages=[
+                FakePage(rows=["pr-1"], next_url="http://fhir-server/CareTeam?_count=1")
+            ]
+        ),
+        FakeCall(pages=[FakePage(rows=[])]),
+    ]
+    _run_walk(monkeypatch, calls, page_size=1)
+
+    with caplog.at_level(logging.INFO):
+        await _collect(page_size=1)
+
+    assert not [r for r in caplog.records if "is the logical id" in r.getMessage()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "use_uuid_for_id_above, first_page_rows, expected_cursors",
+    [
+        pytest.param(
+            True,
+            [
+                _row("pr-1", _uuid_ident(U1, "uuid")),
+                _row("pr-2", _uuid_ident(U2, "uuid")),
+            ],
+            [None, U2],
+            id="flag-on-uuid-identifier-is-the-cursor",
+        ),
+        pytest.param(
+            True,
+            [_row("pr-1", _uuid_ident(U1)), _row("pr-2", _uuid_ident(U2))],
+            [None, U2],
+            id="flag-on-matched-by-system-without-identifier-id",
+        ),
+        pytest.param(
+            True,
+            [_row("pr-1"), _row("pr-2")],
+            [None],
+            id="flag-on-no-identifier-ends-the-walk",
+        ),
+        pytest.param(
+            False,
+            [
+                _row("pr-1", _uuid_ident(U1, "uuid")),
+                _row("pr-2", _uuid_ident(U2, "uuid")),
+            ],
+            [None, "pr-2"],
+            id="flag-off-uses-the-logical-id",
+        ),
+    ],
+)
+async def test_streaming_cursor_source(
+    monkeypatch: pytest.MonkeyPatch,
+    use_uuid_for_id_above: bool,
+    first_page_rows: List[Any],
+    expected_cursors: List[Optional[str]],
+) -> None:
+    calls = [
+        FakeCall(pages=[FakePage(rows=first_page_rows)]),
+        FakeCall(pages=[FakePage(rows=[])]),
+    ]
+    state = _run_walk(monkeypatch, calls, 2)
+    parameters = get_fhir_receiver_parameters()
+    parameters.use_uuid_for_id_above = use_uuid_for_id_above
+
+    async for _ in FhirReceiverProcessor.get_batch_result_streaming_async(
+        last_updated_after=None,
+        last_updated_before=None,
+        parameters=parameters,
+        server_url="http://fhir-server",
+    ):
+        pass
+
+    assert state["sent_cursors"] == expected_cursors
