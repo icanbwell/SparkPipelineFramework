@@ -157,7 +157,8 @@ class FhirReceiver(FrameworkTransformer):
         :param run_synchronously: (Optional) Run on the Spark master to make debugging easier on dev machines
         :param refresh_token_function: (Optional) function to refresh the token
         :param use_uuid_for_id_above: (boolean) flag indicating whether to use UUIDs for the "id:above" parameter when
-         fetching next resources.
+         fetching next resources. It controls the streaming walk only. The paging walk always sends the value of the
+         last row's identifier with system https://www.icanbwell.com/uuid when the row has it, otherwise the logical id.
         """
         super().__init__(
             name=name, parameters=parameters, progress_logger=progress_logger

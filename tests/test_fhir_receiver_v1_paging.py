@@ -9,7 +9,7 @@ responses; no server is involved.
 """
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 import pytest
 from helix_fhir_client_sdk.filters.sort_field import SortField
@@ -17,34 +17,55 @@ from helix_fhir_client_sdk.filters.sort_field import SortField
 from spark_pipeline_framework.transformers.fhir_receiver.v1.fhir_receiver_helpers import (
     FhirReceiverHelpers,
 )
+from spark_pipeline_framework.utilities.fhir_helpers.fhir_paging_guard import (
+    UUID_IDENTIFIER_SYSTEM,
+)
 
 
 class FakeResource:
-    def __init__(self, resource_id: Optional[str]) -> None:
+    # like the SDK's resource, direct access only works for a few keys outside a transaction
+    _DIRECT_KEYS = ("id", "resourceType")
+
+    def __init__(
+        self,
+        resource_id: Optional[str],
+        identifier: Optional[List[Dict[str, Any]]] = None,
+    ) -> None:
         self._data: Dict[str, Any] = {"resourceType": "CareTeam"}
         if resource_id is not None:
             self._data["id"] = resource_id
+        if identifier is not None:
+            self._data["identifier"] = identifier
 
     def dict(self) -> Dict[str, Any]:
         return dict(self._data)
 
     def __contains__(self, key: object) -> bool:
+        if key not in self._DIRECT_KEYS:
+            raise RuntimeError(f"direct access to {key!r} needs a transaction")
         return key in self._data
 
     def __getitem__(self, key: str) -> Any:
+        if key not in self._DIRECT_KEYS:
+            raise RuntimeError(f"direct access to {key!r} needs a transaction")
         return self._data[key]
 
 
 class FakeResponse:
     def __init__(
-        self, resource_ids: List[Optional[str]], next_url: Optional[str]
+        self,
+        resource_ids: List[Union[Optional[str], FakeResource]],
+        next_url: Optional[str],
     ) -> None:
         self.status = 200
         self.next_url = next_url
         self.access_token = None
         self.request_id = None
         self.url = "fake"
-        self._resources = [FakeResource(rid) for rid in resource_ids]
+        self._resources = [
+            rid if isinstance(rid, FakeResource) else FakeResource(rid)
+            for rid in resource_ids
+        ]
 
     def get_resources(self) -> List[FakeResource]:
         return list(self._resources)
@@ -57,8 +78,11 @@ def _run_get_all(
     monkeypatch: pytest.MonkeyPatch,
     pages: List[FakeResponse],
     sort_fields: Optional[List[SortField]] = None,
+    include_only_properties: Optional[List[str]] = None,
+    sent_calls: Optional[List[Dict[str, Any]]] = None,
 ) -> tuple[list[Optional[str]], int]:
-    calls: List[Dict[str, Any]] = []
+    # sent_calls, when given, receives the keyword arguments of every request the helper sends
+    calls: List[Dict[str, Any]] = sent_calls if sent_calls is not None else []
 
     async def fake_send(**kwargs: Any) -> FakeResponse:
         calls.append(kwargs)
@@ -84,7 +108,7 @@ def _run_get_all(
         filter_by_resource=None,
         filter_parameter=None,
         resource_name="CareTeam",
-        include_only_properties=["id", "subject"],
+        include_only_properties=include_only_properties or ["id", "subject"],
         last_updated_after=None,
         last_updated_before=None,
         sort_fields=sort_fields,
@@ -114,6 +138,20 @@ def _run_get_all(
 
     returned_ids = [json.loads(r).get("id") for r in result.resources]
     return returned_ids, len(calls)
+
+
+def _sent_cursors(calls: List[Dict[str, Any]]) -> List[Optional[str]]:
+    return [
+        next(
+            (
+                p.split("=", 1)[1]
+                for p in (c["additional_parameters"] or [])
+                if p.startswith("id:above")
+            ),
+            None,
+        )
+        for c in calls
+    ]
 
 
 @pytest.mark.parametrize(
@@ -239,6 +277,40 @@ def test_repeated_cursor_logs_warning(
     assert "page 3" in warnings[0].getMessage()
 
 
+def test_logical_id_cursor_is_logged_only_when_the_uuid_identifier_is_missing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    pages = [
+        FakeResponse([_row("pr-1", _uuid_identifier(U1))], None),
+        FakeResponse([_row("pr-2", None)], None),
+        FakeResponse([], None),
+    ]
+
+    with caplog.at_level(logging.INFO):
+        _run_get_all(monkeypatch, pages)
+
+    messages = [
+        r.getMessage() for r in caplog.records if "is the logical id" in r.getMessage()
+    ]
+    assert len(messages) == 1
+    assert "page 2" in messages[0]
+
+
+def test_no_logical_id_log_when_the_server_sends_next_links(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # the fallback is never reached, so no id:above is sent and nothing is logged
+    pages = [
+        FakeResponse([_row("pr-1", None)], "http://fhir-server/CareTeam?_count=1"),
+        FakeResponse([], None),
+    ]
+
+    with caplog.at_level(logging.INFO):
+        _run_get_all(monkeypatch, pages)
+
+    assert not [r for r in caplog.records if "is the logical id" in r.getMessage()]
+
+
 def test_repeated_cursor_still_stops_with_non_default_sort(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -255,3 +327,219 @@ def test_repeated_cursor_still_stops_with_non_default_sort(
 
     assert returned_ids == ["a", "b", "b", "c"]
     assert request_count == 3
+
+
+U1, U2, U3 = (
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222",
+    "33333333-3333-4333-8333-333333333333",
+)
+
+
+def _uuid_identifier(value: str) -> List[Dict[str, Any]]:
+    return [{"system": UUID_IDENTIFIER_SYSTEM, "value": value}]
+
+
+def _row(rid: str, identifier: Optional[List[Dict[str, Any]]]) -> FakeResource:
+    return FakeResource(rid, identifier)
+
+
+@pytest.mark.parametrize(
+    "include_only, pages, expected_ids, expected_cursors",
+    [
+        pytest.param(
+            None,
+            [
+                FakeResponse(
+                    [
+                        _row("pr-1", _uuid_identifier(U1)),
+                        _row("pr-2", _uuid_identifier(U2)),
+                    ],
+                    None,
+                ),
+                FakeResponse([_row("pr-3", _uuid_identifier(U3))], None),
+                FakeResponse([], None),
+            ],
+            ["pr-1", "pr-2", "pr-3"],
+            [None, U2, U3],
+            id="identifier_present_sends_uuid_cursor",
+        ),
+        pytest.param(
+            None,
+            [
+                FakeResponse([_row("pr-1", None), _row("pr-2", None)], None),
+                FakeResponse([_row("pr-3", None)], None),
+                FakeResponse([], None),
+            ],
+            ["pr-1", "pr-2", "pr-3"],
+            [None, "pr-2", "pr-3"],
+            id="identifier_absent_sends_logical_id_like_master",
+        ),
+        pytest.param(
+            ["id"],
+            [
+                FakeResponse(["pr-1", "pr-2"], None),
+                FakeResponse(["pr-3"], None),
+                FakeResponse([], None),
+            ],
+            ["pr-1", "pr-2", "pr-3"],
+            [None, "pr-2", "pr-3"],
+            id="identifier_stripped_by_include_only_properties_sends_logical_id",
+        ),
+        pytest.param(
+            None,
+            [
+                FakeResponse(
+                    [_row(U1, _uuid_identifier(U1)), _row(U2, _uuid_identifier(U2))],
+                    None,
+                ),
+                FakeResponse([], None),
+            ],
+            [U1, U2],
+            [None, U2],
+            id="uuid_logical_id_sends_that_uuid",
+        ),
+        pytest.param(
+            None,
+            [
+                FakeResponse(
+                    [
+                        _row(
+                            "pr-1",
+                            [{"system": "http://example.test/npi", "value": "x"}],
+                        ),
+                        _row(
+                            "pr-2",
+                            [{"system": "http://example.test/npi", "value": "y"}],
+                        ),
+                    ],
+                    None,
+                ),
+                FakeResponse([], None),
+            ],
+            ["pr-1", "pr-2"],
+            [None, "pr-2"],
+            id="only_a_foreign_identifier_sends_logical_id",
+        ),
+        pytest.param(
+            None,
+            [
+                FakeResponse(
+                    [
+                        _row(
+                            "pr-1",
+                            [
+                                {
+                                    "id": "uuid",
+                                    "system": "http://example.test/other",
+                                    "value": "not-it",
+                                }
+                            ],
+                        ),
+                        _row(
+                            "pr-2",
+                            [
+                                {
+                                    "id": "uuid",
+                                    "system": "http://example.test/other",
+                                    "value": "not-it",
+                                },
+                                {
+                                    "id": "other",
+                                    "system": UUID_IDENTIFIER_SYSTEM,
+                                    "value": U2,
+                                },
+                            ],
+                        ),
+                    ],
+                    None,
+                ),
+                FakeResponse([], None),
+            ],
+            ["pr-1", "pr-2"],
+            [None, U2],
+            id="identifier_matched_by_system_not_by_id",
+        ),
+    ],
+)
+def test_get_all_paging_cursor_source(
+    monkeypatch: pytest.MonkeyPatch,
+    include_only: Optional[List[str]],
+    pages: List[FakeResponse],
+    expected_ids: List[Optional[str]],
+    expected_cursors: List[Optional[str]],
+) -> None:
+    sent: List[Dict[str, Any]] = []
+
+    returned_ids, _ = _run_get_all(
+        monkeypatch,
+        pages,
+        include_only_properties=include_only,
+        sent_calls=sent,
+    )
+
+    assert returned_ids == expected_ids
+    assert _sent_cursors(sent) == expected_cursors
+
+
+@pytest.mark.parametrize(
+    "pages, expected_ids, expected_cursors",
+    [
+        pytest.param(
+            # the uuid cursor U2 is sent, and the next page ends on U2 again: stop, drop that page
+            [
+                FakeResponse(
+                    [
+                        _row("pr-1", _uuid_identifier(U1)),
+                        _row("pr-2", _uuid_identifier(U2)),
+                    ],
+                    None,
+                ),
+                FakeResponse([_row("pr-x", _uuid_identifier(U2))], None),
+            ],
+            ["pr-1", "pr-2"],
+            [None, U2],
+            id="repeated_sent_uuid_cursor_stops_even_though_logical_ids_differ",
+        ),
+        pytest.param(
+            # same logical id on the last row of two pages, but the cursors sent differ: the walk goes on
+            [
+                FakeResponse(
+                    [
+                        _row("pr-1", _uuid_identifier(U1)),
+                        _row("pr-2", _uuid_identifier(U2)),
+                    ],
+                    None,
+                ),
+                FakeResponse([_row("pr-2", _uuid_identifier(U3))], None),
+                FakeResponse([], None),
+            ],
+            ["pr-1", "pr-2", "pr-2"],
+            [None, U2, U3],
+            id="same_logical_id_with_a_new_uuid_cursor_is_not_a_repeat",
+        ),
+        pytest.param(
+            # a row without the identifier falls back to the logical id, and a repeat of that id still stops
+            [
+                FakeResponse([_row("pr-1", None), _row("pr-2", None)], None),
+                FakeResponse([_row("pr-1", None), _row("pr-2", None)], None),
+            ],
+            ["pr-1", "pr-2"],
+            [None, "pr-2"],
+            id="repeated_logical_id_fallback_cursor_still_stops",
+        ),
+    ],
+)
+def test_guard_checks_the_cursor_that_was_sent(
+    monkeypatch: pytest.MonkeyPatch,
+    pages: List[FakeResponse],
+    expected_ids: List[Optional[str]],
+    expected_cursors: List[Optional[str]],
+) -> None:
+    sent: List[Dict[str, Any]] = []
+
+    returned_ids, request_count = _run_get_all(monkeypatch, pages, sent_calls=sent)
+
+    assert returned_ids == expected_ids
+    assert _sent_cursors(sent) == expected_cursors
+    assert request_count == len(pages)

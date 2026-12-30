@@ -8,6 +8,7 @@ from typing import (
     Dict,
     Iterable,
     List,
+    Mapping,
     Optional,
     Set,
     Union,
@@ -36,7 +37,9 @@ from spark_pipeline_framework.utilities.fhir_helpers.fhir_get_response_writer im
     FhirGetResponseWriter,
 )
 from spark_pipeline_framework.utilities.fhir_helpers.fhir_paging_guard import (
+    next_id_above_cursor,
     repeats_id_above_cursor,
+    uuid_identifier_value,
 )
 from spark_pipeline_framework.utilities.fhir_helpers.fhir_parser_exception import (
     FhirParserException,
@@ -978,6 +981,7 @@ class FhirReceiverHelpers:
         resources: List[str] = []
         # id:above cursors already sent in this walk; the server returns the same page for the same cursor
         seen_id_above_cursors: Set[str] = set()
+        logged_logical_id_cursor = False
         errors: List[str] = []
         if not page_size:
             page_size = limit
@@ -1102,6 +1106,14 @@ class FhirReceiverHelpers:
                     if result.status == 200:  # normal response
                         if len(json_resources) > 0:  # received any resources back
                             last_json_resource = json_resources[-1]
+                            # the cursor to send on the next request; the guard checks this same value.
+                            # It is only needed when the server sent no next link. The SDK resource only
+                            # allows direct access to a few keys (id, resourceType) outside a transaction,
+                            # so read the identifier from its dict
+                            last_resource_dict: Mapping[str, Any] = (
+                                {} if result.next_url else last_json_resource.dict()
+                            )
+                            id_above_cursor = next_id_above_cursor(last_resource_dict)
                             if result.next_url:
                                 # if server has sent back a next url then use that
                                 next_url: Optional[str] = result.next_url
@@ -1118,7 +1130,7 @@ class FhirReceiverHelpers:
                                     )
                                 )
                             elif repeats_id_above_cursor(
-                                seen_id_above_cursors, last_json_resource
+                                seen_id_above_cursors, id_above_cursor
                             ):
                                 # this id:above cursor was already sent on this walk, so the server is
                                 # returning rows we have read: stop rather than loop (this page's rows
@@ -1129,10 +1141,20 @@ class FhirReceiverHelpers:
                                 )
                                 has_next_page = False
                                 resources1 = FhirResourceList()
-                            elif "id" in last_json_resource:
+                            elif id_above_cursor is not None:
                                 # use id:above to optimize the next query
-                                id_of_last_resource = last_json_resource["id"]
-                                seen_id_above_cursors.add(id_of_last_resource)
+                                if (
+                                    not logged_logical_id_cursor
+                                    and uuid_identifier_value(last_resource_dict)
+                                    is None
+                                ):
+                                    # once per walk, so a logical id cursor is visible
+                                    logged_logical_id_cursor = True
+                                    get_logger(__name__).info(
+                                        f"id:above cursor for {resource_name} page {loop_number} is the "
+                                        f"logical id: last row has no uuid identifier"
+                                    )
+                                seen_id_above_cursors.add(id_above_cursor)
                                 if not additional_parameters:
                                     additional_parameters = []
                                 # remove any entry for id:above
@@ -1143,7 +1165,7 @@ class FhirReceiverHelpers:
                                     )
                                 )
                                 additional_parameters.append(
-                                    f"id:above={id_of_last_resource}"
+                                    f"id:above={id_above_cursor}"
                                 )
                             else:
                                 server_page_number += 1

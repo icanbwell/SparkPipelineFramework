@@ -5,9 +5,10 @@ The SDK follows next links inside one send call and yields each page. These test
 send boundary, so no HTTP server is needed. Rows are synthetic.
 """
 
+import json
 import logging
 from dataclasses import dataclass
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional, Union
 
 import pytest
 
@@ -23,13 +24,17 @@ from spark_pipeline_framework.transformers.fhir_receiver.v2.structures.get_batch
 from spark_pipeline_framework.transformers.fhir_receiver.v2.test.fhir_receiver_processor.get_fhir_receiver_parameters import (
     get_fhir_receiver_parameters,
 )
+from spark_pipeline_framework.utilities.fhir_helpers.fhir_paging_guard import (
+    UUID_IDENTIFIER_SYSTEM,
+)
 
 NO_ID = "<no id>"  # row marker: a resource that has no id
 
 
 @dataclass
 class FakePage:
-    rows: List[str]  # logical ids of the rows on this page
+    # logical ids of the rows on this page; a dict is a whole resource (to carry an identifier)
+    rows: List[Union[str, Dict[str, Any]]]
     next_url: Optional[str] = None
     status: int = 200
     url: str = "http://fhir-server/CareTeam"
@@ -76,9 +81,13 @@ def _run_walk(
         return GetBatchResult(
             resources=[
                 (
-                    '{"resourceType": "CareTeam"}'
-                    if r == NO_ID
-                    else f'{{"id": "{r}", "resourceType": "CareTeam"}}'
+                    json.dumps(r)
+                    if isinstance(r, dict)
+                    else (
+                        '{"resourceType": "CareTeam"}'
+                        if r == NO_ID
+                        else f'{{"id": "{r}", "resourceType": "CareTeam"}}'
+                    )
                 )
                 for r in response.rows
             ],
@@ -100,14 +109,20 @@ def _run_walk(
     return {"sent_cursors": sent_cursors}
 
 
-async def _collect(page_size: Optional[int]) -> List[str]:
+async def _collect(
+    page_size: Optional[int],
+    include_only_properties: Optional[List[str]] = None,
+) -> List[str]:
     rows: List[str] = []
+    parameters = get_fhir_receiver_parameters()
+    if include_only_properties:
+        parameters.include_only_properties = include_only_properties
     async for result in FhirReceiverProcessor.get_batch_results_paging_async(
         last_updated_after=None,
         last_updated_before=None,
         limit=None,
         page_size=page_size,
-        parameters=get_fhir_receiver_parameters(),
+        parameters=parameters,
         server_url="http://fhir-server",
     ):
         for r in result.resources:
@@ -318,3 +333,319 @@ async def test_last_resource_without_id_does_not_send_an_id_above_cursor(
     rows = await _collect(2)
     assert len(rows) == 2
     assert state["sent_cursors"] == [None, None]
+
+
+U1, U2, U3 = (
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222",
+    "33333333-3333-4333-8333-333333333333",
+)
+
+
+def _row(rid: str, *identifiers: Dict[str, Any]) -> Dict[str, Any]:
+    row: Dict[str, Any] = {"resourceType": "CareTeam", "id": rid}
+    if identifiers:
+        row["identifier"] = list(identifiers)
+    return row
+
+
+def _uuid_ident(value: str, ident_id: Optional[str] = None) -> Dict[str, Any]:
+    ident: Dict[str, Any] = {"system": UUID_IDENTIFIER_SYSTEM, "value": value}
+    if ident_id:
+        ident["id"] = ident_id
+    return ident
+
+
+FOREIGN = {"system": "http://example.test/npi", "value": "x"}
+FOREIGN_SYSTEM_WITH_UUID_ID = {
+    "id": "uuid",
+    "system": "http://example.test/other",
+    "value": "no",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "include_only, calls, expected_ids, expected_cursors",
+    [
+        pytest.param(
+            None,
+            [
+                FakeCall(
+                    pages=[
+                        FakePage(
+                            rows=[
+                                _row("pr-1", _uuid_ident(U1)),
+                                _row("pr-2", _uuid_ident(U2)),
+                            ]
+                        )
+                    ]
+                ),
+                FakeCall(pages=[FakePage(rows=[_row("pr-3", _uuid_ident(U3))])]),
+                FakeCall(pages=[FakePage(rows=[])]),
+            ],
+            ["pr-1", "pr-2", "pr-3"],
+            [None, U2, U3],
+            id="identifier-present-sends-uuid-cursor",
+        ),
+        pytest.param(
+            None,
+            [
+                FakeCall(pages=[FakePage(rows=["pr-1", "pr-2"])]),
+                FakeCall(pages=[FakePage(rows=["pr-3"])]),
+                FakeCall(pages=[FakePage(rows=[])]),
+            ],
+            ["pr-1", "pr-2", "pr-3"],
+            [None, "pr-2", "pr-3"],
+            id="identifier-absent-sends-logical-id-like-master",
+        ),
+        pytest.param(
+            ["id"],
+            [
+                FakeCall(pages=[FakePage(rows=["pr-1", "pr-2"])]),
+                FakeCall(pages=[FakePage(rows=["pr-3"])]),
+                FakeCall(pages=[FakePage(rows=[])]),
+            ],
+            ["pr-1", "pr-2", "pr-3"],
+            [None, "pr-2", "pr-3"],
+            id="identifier-stripped-by-include-only-properties-sends-logical-id",
+        ),
+        pytest.param(
+            None,
+            [
+                FakeCall(
+                    pages=[
+                        FakePage(
+                            rows=[_row(U1, _uuid_ident(U1)), _row(U2, _uuid_ident(U2))]
+                        )
+                    ]
+                ),
+                FakeCall(pages=[FakePage(rows=[])]),
+            ],
+            [U1, U2],
+            [None, U2],
+            id="uuid-logical-id-sends-that-uuid",
+        ),
+        pytest.param(
+            None,
+            [
+                FakeCall(
+                    pages=[
+                        FakePage(rows=[_row("pr-1", FOREIGN), _row("pr-2", FOREIGN)])
+                    ]
+                ),
+                FakeCall(pages=[FakePage(rows=[])]),
+            ],
+            ["pr-1", "pr-2"],
+            [None, "pr-2"],
+            id="only-a-foreign-identifier-sends-logical-id",
+        ),
+        pytest.param(
+            None,
+            [
+                FakeCall(
+                    pages=[
+                        FakePage(
+                            rows=[
+                                _row("pr-1", FOREIGN_SYSTEM_WITH_UUID_ID),
+                                _row(
+                                    "pr-2",
+                                    FOREIGN_SYSTEM_WITH_UUID_ID,
+                                    _uuid_ident(U2, "other"),
+                                ),
+                            ]
+                        )
+                    ]
+                ),
+                FakeCall(pages=[FakePage(rows=[])]),
+            ],
+            ["pr-1", "pr-2"],
+            [None, U2],
+            id="identifier-matched-by-system-not-by-id",
+        ),
+    ],
+)
+async def test_paging_fallback_cursor_source(
+    monkeypatch: pytest.MonkeyPatch,
+    include_only: Optional[List[str]],
+    calls: List[FakeCall],
+    expected_ids: List[str],
+    expected_cursors: List[Optional[str]],
+) -> None:
+    state = _run_walk(monkeypatch, calls, 2)
+    rows = await _collect(2, include_only)
+
+    assert _ids(rows) == expected_ids
+    assert state["sent_cursors"] == expected_cursors
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "calls, expected_ids, expected_cursors",
+    [
+        pytest.param(
+            # the uuid cursor U2 is sent, and the next page ends on U2 again: stop, drop that page
+            [
+                FakeCall(
+                    pages=[
+                        FakePage(
+                            rows=[
+                                _row("pr-1", _uuid_ident(U1)),
+                                _row("pr-2", _uuid_ident(U2)),
+                            ]
+                        )
+                    ]
+                ),
+                FakeCall(pages=[FakePage(rows=[_row("pr-x", _uuid_ident(U2))])]),
+            ],
+            ["pr-1", "pr-2"],
+            [None, U2],
+            id="repeated-sent-uuid-cursor-stops-even-though-logical-ids-differ",
+        ),
+        pytest.param(
+            # same logical id on the last row of two pages, but the cursors sent differ: the walk goes on
+            [
+                FakeCall(
+                    pages=[
+                        FakePage(
+                            rows=[
+                                _row("pr-1", _uuid_ident(U1)),
+                                _row("pr-2", _uuid_ident(U2)),
+                            ]
+                        )
+                    ]
+                ),
+                FakeCall(pages=[FakePage(rows=[_row("pr-2", _uuid_ident(U3))])]),
+                FakeCall(pages=[FakePage(rows=[])]),
+            ],
+            ["pr-1", "pr-2", "pr-2"],
+            [None, U2, U3],
+            id="same-logical-id-with-a-new-uuid-cursor-is-not-a-repeat",
+        ),
+        pytest.param(
+            # a row without the identifier falls back to the logical id, and a repeat of that id still stops
+            [
+                FakeCall(pages=[FakePage(rows=["pr-1", "pr-2"])]),
+                FakeCall(pages=[FakePage(rows=["pr-1", "pr-2"])]),
+            ],
+            ["pr-1", "pr-2"],
+            [None, "pr-2"],
+            id="repeated-logical-id-fallback-cursor-still-stops",
+        ),
+    ],
+)
+async def test_guard_checks_the_cursor_that_was_sent(
+    monkeypatch: pytest.MonkeyPatch,
+    calls: List[FakeCall],
+    expected_ids: List[str],
+    expected_cursors: List[Optional[str]],
+) -> None:
+    state = _run_walk(monkeypatch, calls, 2)
+    rows = await _collect(2)
+
+    assert _ids(rows) == expected_ids
+    assert state["sent_cursors"] == expected_cursors
+    assert len(state["sent_cursors"]) == len(calls)
+
+
+@pytest.mark.asyncio
+async def test_logical_id_cursor_is_logged_only_when_the_uuid_identifier_is_missing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls = [
+        FakeCall(pages=[FakePage(rows=[_row("pr-1", _uuid_ident(U1))])]),
+        FakeCall(pages=[FakePage(rows=["pr-2"])]),
+        FakeCall(pages=[FakePage(rows=[])]),
+    ]
+    _run_walk(monkeypatch, calls, page_size=1)
+
+    with caplog.at_level(logging.INFO):
+        await _collect(page_size=1)
+
+    messages = [
+        r.getMessage() for r in caplog.records if "is the logical id" in r.getMessage()
+    ]
+    assert len(messages) == 1
+    assert "page 2" in messages[0]
+
+
+@pytest.mark.asyncio
+async def test_no_logical_id_log_when_the_server_sends_next_links(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # the fallback is never reached, so no id:above is sent and nothing is logged
+    calls = [
+        FakeCall(
+            pages=[
+                FakePage(rows=["pr-1"], next_url="http://fhir-server/CareTeam?_count=1")
+            ]
+        ),
+        FakeCall(pages=[FakePage(rows=[])]),
+    ]
+    _run_walk(monkeypatch, calls, page_size=1)
+
+    with caplog.at_level(logging.INFO):
+        await _collect(page_size=1)
+
+    assert not [r for r in caplog.records if "is the logical id" in r.getMessage()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "use_uuid_for_id_above, first_page_rows, expected_cursors",
+    [
+        pytest.param(
+            True,
+            [
+                _row("pr-1", _uuid_ident(U1, "uuid")),
+                _row("pr-2", _uuid_ident(U2, "uuid")),
+            ],
+            [None, U2],
+            id="flag-on-uuid-identifier-is-the-cursor",
+        ),
+        pytest.param(
+            True,
+            [_row("pr-1", _uuid_ident(U1)), _row("pr-2", _uuid_ident(U2))],
+            [None, U2],
+            id="flag-on-matched-by-system-without-identifier-id",
+        ),
+        pytest.param(
+            True,
+            [_row("pr-1"), _row("pr-2")],
+            [None],
+            id="flag-on-no-identifier-ends-the-walk",
+        ),
+        pytest.param(
+            False,
+            [
+                _row("pr-1", _uuid_ident(U1, "uuid")),
+                _row("pr-2", _uuid_ident(U2, "uuid")),
+            ],
+            [None, "pr-2"],
+            id="flag-off-uses-the-logical-id",
+        ),
+    ],
+)
+async def test_streaming_cursor_source(
+    monkeypatch: pytest.MonkeyPatch,
+    use_uuid_for_id_above: bool,
+    first_page_rows: List[Any],
+    expected_cursors: List[Optional[str]],
+) -> None:
+    calls = [
+        FakeCall(pages=[FakePage(rows=first_page_rows)]),
+        FakeCall(pages=[FakePage(rows=[])]),
+    ]
+    state = _run_walk(monkeypatch, calls, 2)
+    parameters = get_fhir_receiver_parameters()
+    parameters.use_uuid_for_id_above = use_uuid_for_id_above
+
+    async for _ in FhirReceiverProcessor.get_batch_result_streaming_async(
+        last_updated_after=None,
+        last_updated_before=None,
+        parameters=parameters,
+        server_url="http://fhir-server",
+    ):
+        pass
+
+    assert state["sent_cursors"] == expected_cursors
